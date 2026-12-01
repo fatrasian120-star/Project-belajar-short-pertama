@@ -1,0 +1,84 @@
+name: Render video
+
+on:
+  workflow_dispatch:
+    inputs:
+      project:
+        description: "Nama folder proyek di dalam zip"
+        type: string
+        default: "label-gula-short"
+      composition:
+        description: "ID komposisi (BelajarShort atau LabelGulaShort)"
+        type: string
+        default: "LabelGulaShort"
+      with_voice:
+        description: "Buat voice over otomatis (edge-tts)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  render:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    env:
+      PROJECT: ${{ inputs.project }}
+      COMPOSITION: ${{ inputs.composition }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ekstrak zip proyek
+        run: |
+          for z in *.zip; do
+            if [ -e "$z" ]; then unzip -q -o "$z"; fi
+          done
+          true
+
+      - name: Cek folder proyek
+        run: |
+          if [ ! -f "$PROJECT/package.json" ]; then
+            echo "Folder $PROJECT/package.json tidak ditemukan. Isi repository saat ini:"
+            find . -not -path "./.git/*" | head -n 80
+            exit 1
+          fi
+          echo "Proyek: $PROJECT, komposisi: $COMPOSITION"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Paket sistem (Chrome headless + ffmpeg)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg libnss3 libdbus-1-3 libatk1.0-0 libgbm-dev \
+            libasound2 libxrandr2 libxkbcommon-dev libxfixes3 libxcomposite1 \
+            libxdamage1 libatk-bridge2.0-0 libpango-1.0-0 libcairo2 libcups2 fonts-dejavu-core
+
+      - name: Voice over dan manifest
+        working-directory: ${{ inputs.project }}
+        continue-on-error: true
+        env:
+          SKIP_TTS: ${{ (inputs.with_voice == false) && '1' || '0' }}
+        run: |
+          pip install edge-tts
+          python scripts/make_vo.py
+
+      - name: Install dependensi
+        working-directory: ${{ inputs.project }}
+        run: npm install --no-audit --no-fund
+
+      - name: Render
+        working-directory: ${{ inputs.project }}
+        run: npx remotion render "$COMPOSITION" "out/$PROJECT.mp4" --log=info
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.project }}
+          path: ${{ inputs.project }}/out/${{ inputs.project }}.mp4
+          retention-days: 14
